@@ -21,7 +21,7 @@ vi.mock("@/lib/redis", () => ({
   resetSharedCache: () => undefined,
 }));
 
-import { cached, clearMemoCache, STALE_WINDOW_MS } from "@/lib/cache";
+import { cached, clearMemoCache, memoize, STALE_WINDOW_MS } from "@/lib/cache";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -110,5 +110,32 @@ describe("cached (shared layer)", () => {
     shared.store.set("sg:v1:quotes:MSFT", "not json");
     const result = await cached("quotes:MSFT", { ttlMs: 30_000 }, async () => "live");
     expect(result.value).toBe("live");
+  });
+});
+
+describe("layer namespaces", () => {
+  beforeEach(() => {
+    clearMemoCache();
+    shared.store.clear();
+  });
+
+  it("does not deadlock when a provider memoises the same key as its route", async () => {
+    // Regression: /api/quotes (route key "quotes:AAPL") wraps fetchQuotes, which
+    // memoises "quotes:AAPL". Sharing one key space made the route's load await
+    // its own in-flight promise, so the request hung until the 30 s timeout.
+    const result = await Promise.race([
+      cached("quotes:AAPL", { ttlMs: 30_000 }, () =>
+        memoize("quotes:AAPL", 30_000, async () => "quote"),
+      ),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("deadlock")), 2000)),
+    ]);
+
+    expect(result.value).toBe("quote");
+  });
+
+  it("keeps instance-only entries out of the shared namespace", async () => {
+    await memoize("chart:AAPL:1M", 30_000, async () => "series");
+    expect(shared.store.size).toBe(0);
+    expect(shared.writeShared).not.toHaveBeenCalled();
   });
 });

@@ -42,6 +42,13 @@ const MAX_ENTRIES = 500;
 export const STALE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** Bump when payload shapes change: old Redis entries are then ignored. */
 const KEY_PREFIX = "sg:v1";
+/**
+ * Instance-only entries never leave the process, so they get their own
+ * namespace. Without it a route key and a provider key with the same name (e.g.
+ * `quotes:AAPL` in /api/quotes and in the Yahoo chunk loader) would share an
+ * in-flight promise, and the outer load would await itself forever.
+ */
+const LOCAL_KEY_PREFIX = "sg:local:v1";
 
 const entries = new Map<string, Entry<unknown>>();
 const inflight = new Map<string, Promise<CacheResult<unknown>>>();
@@ -85,7 +92,7 @@ export async function cached<T>(
   { ttlMs, staleMs = STALE_WINDOW_MS, shared = true }: CacheOptions,
   load: () => Promise<T>,
 ): Promise<CacheResult<T>> {
-  const cacheKey = `${KEY_PREFIX}:${key}`;
+  const cacheKey = `${shared ? KEY_PREFIX : LOCAL_KEY_PREFIX}:${key}`;
   const now = Date.now();
 
   const local = entries.get(cacheKey) as Entry<T> | undefined;
