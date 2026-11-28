@@ -24,7 +24,7 @@ npm run typecheck   # tsc --noEmit
 npm run lint        # eslint .
 npm test            # Vitest unit tests
 npm run test:e2e    # Playwright (builds, starts :3100, mocks market APIs + user state)
-npm run db:migrate  # apply db/schema.sql to Neon (idempotent)
+npm run migrate:up  # apply pending migrations (also runs inside npm run build)
 npm run icons       # regenerate PWA PNGs from public/icons/*.svg
 ```
 
@@ -35,7 +35,7 @@ Never run `next dev` and `next start` at the same time: they share `.next` and c
 | Variable | Effect |
 | --- | --- |
 | `DATABASE_URL` | Neon pooled connection string. Injected by the Vercel Neon integration into Preview/Production only, as an **encrypted** variable: `vercel env pull` writes the literal placeholder `[SENSITIVE]`, so copy the value from Vercel → Storage → Neon → `.env.local` for local work. |
-| `DATABASE_URL_UNPOOLED` | Direct connection; used by `npm run db:migrate`. |
+| `DATABASE_URL_UNPOOLED` | Direct connection; used by `node-pg-migrate` (`npm run migrate:up`). |
 | `AUTH_SECRET` | HMAC key for signed cookies. Falls back to a value derived from `GOOGLE_CLIENT_SECRET`, and to a local-only constant in mock mode. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OIDC. Both are required — Google SSO is the only gate. |
 | `GOOGLE_ALLOWED_DOMAIN` | Allowed Google email domain. Defaults to `gmail.com`. |
@@ -50,8 +50,8 @@ Never run `next dev` and `next start` at the same time: they share `.next` and c
 ## Architecture
 
 ```
-db/schema.sql             user_state table (single table, JSONB documents)
-scripts/migrate.mjs       applies db/schema.sql over the Neon HTTP driver
+migrations/               node-pg-migrate SQL migrations (single source of truth)
+scripts/migrate-up.mjs    build-time migration guard (skips without a database)
 src/app/
   (app)/                  authenticated shell and pages: dashboard, favorites,
                           search, stock/[symbol]
@@ -118,7 +118,7 @@ Rules:
 - **Identity never comes from the client.** `currentUserEmail(request)` verifies the `sg_session` cookie. Never accept a user id, email or workspace from the body or query string.
 - **Never cache this data.** `/api/user/state` responds `no-store` (use `jsonNoStore`), and the query is excluded from the persisted TanStack cache (`providers.tsx`) so a restored copy cannot shadow a newer one from another device.
 - **Migration from the localStorage era is automatic**: if the account has no row but the browser does, the local copy is pushed on first boot. `sg:user-state:pending:v1` marks a write that has not reached the server yet.
-- Schema changes: edit `db/schema.sql` (keep it idempotent), then `npm run db:migrate`, and update `user-state.ts`, `user-state-schema.ts`, `user-state-repo.ts` and the privacy policy together.
+- Schema changes: `npm run migrate:create -- <name>`, write the SQL between `-- Up Migration` and `-- Down Migration`, then `npm run migrate:up`. Never edit an applied migration; add another one. Update `user-state.ts`, `user-state-schema.ts`, `user-state-repo.ts` and the privacy policy in the same change.
 
 ## Provider notes (important)
 
@@ -202,7 +202,7 @@ Rules:
 - **Add an index:** add it to `MARKET_INDICES` in `src/lib/universe.ts` and, if CNBC should cover it, to `INDEX_TO_CNBC` in `src/lib/cnbc.ts`.
 - **Change movers coverage:** edit `MOVERS_UNIVERSE`; keep the list at a size that respects Yahoo's 20-symbol batches and the 60 s function limit.
 - **Swap data provider:** implement the adapter in `src/lib/` returning normalised types, then call it from the route handlers. Do not change component contracts.
-- **Add persisted user data:** add the field to `UserState` in `src/lib/user-state.ts`, normalise it in `parseUserState`, bound it in `user-state-schema.ts`, add the column/JSON key in `db/schema.sql` + `user-state-repo.ts`, then read/write it in `snapshotUserState`/`applyUserState`. Bump `USER_STATE_VERSION` if the shape changes. Update `/privacy` when what you store changes.
+- **Add persisted user data:** add the field to `UserState` in `src/lib/user-state.ts`, normalise it in `parseUserState`, bound it in `user-state-schema.ts`, add the column/JSON key in a new migration + `user-state-repo.ts`, then read/write it in `snapshotUserState`/`applyUserState`. Bump `USER_STATE_VERSION` if the shape changes. Update `/privacy` when what you store changes.
 - **Add another auth method:** issue the same `sg_session` payload (with a verified email) through `createSessionToken`. The middleware does not need to know the provider.
 - **Change the Google policy:** the domain allowlist lives in `googleAuthConfig()` (`GOOGLE_ALLOWED_DOMAIN`, default `gmail.com`); email verification happens in the callback. Do not trust a client-supplied email.
 - **Data practices change:** update `src/app/privacy/page.tsx` (and its "Last updated" date) whenever collection, processors, cookies or retention change. It is the URL submitted to Google.
@@ -223,4 +223,4 @@ Rules:
 
 ## Deployment
 
-Vercel detects Next.js automatically. Provision Neon from **Storage**, set the Google OAuth variables, rebuild after changing any auth variable, create the table once (`db/schema.sql` in Neon's SQL editor, or `npm run db:migrate` with the unpooled URL), and deploy. No cron jobs or other storage provisioning are required.
+Vercel detects Next.js automatically. Provision Neon from **Storage**, set the Google OAuth variables, rebuild after changing any auth variable, and deploy: `npm run build` applies pending migrations with `node-pg-migrate` before `next build`, so no manual SQL step is needed. A Vercel build without `DATABASE_URL_UNPOOLED` fails instead of deploying a stale schema. No cron jobs or other storage provisioning are required.

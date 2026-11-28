@@ -27,6 +27,7 @@ A fast, installable market dashboard for a handful of people. Search any listed 
 | Charts | TradingView `lightweight-charts` v5 | Canvas performance and a native finance feel. |
 | State | Zustand (favourites, settings, toasts) | Tiny, hydrated synchronously from `localStorage` as a cache of the database. |
 | Database | Neon Postgres via `@neondatabase/serverless` | Per-user favourites, preferences and recent searches; HTTP driver, no TCP pool to exhaust. |
+| Migrations | `node-pg-migrate` (SQL files) | Versioned schema history applied during the build; the baseline migration is idempotent against the pre-existing table. |
 | Shared cache | Upstash Redis via `@upstash/redis` | Market payloads shared by every instance and user; the last good copy survives a provider outage for 24 h. Optional: without credentials it degrades to in-process caching. |
 | Validation | Zod | Route input validation. |
 | Market data | Yahoo Finance, Jina reader proxy, StockAnalysis, TradingView, CNBC, Nasdaq, Google News RSS, open.er-api.com | All keyless. See [Data sources](#data-sources). |
@@ -39,7 +40,7 @@ npm install
 cp .env.example .env.local   # optional
 # Paste DATABASE_URL (+ DATABASE_URL_UNPOOLED) from Vercel → Storage → Neon → .env.local.
 # `vercel env pull` cannot download them: integration secrets are encrypted.
-npm run db:migrate           # create the user_state table
+npm run migrate:up           # apply pending migrations (skipped without DATABASE_URL_UNPOOLED)
 npm run dev                  # http://localhost:3000
 ```
 
@@ -50,7 +51,7 @@ Google SSO is the only way in, so a working setup needs `GOOGLE_CLIENT_ID`, `GOO
 | Variable | Required | Description |
 | --- | --- | --- |
 | `DATABASE_URL` | Yes | Neon pooled connection string, used at runtime. Injected by the Vercel Neon integration (Preview/Production only) as an encrypted variable, so copy it from the dashboard rather than `vercel env pull`. |
-| `DATABASE_URL_UNPOOLED` | For migrations | Direct connection, used by `npm run db:migrate`. |
+| `DATABASE_URL_UNPOOLED` | For migrations | Direct (unpooled) connection used by `node-pg-migrate`. Migrations run automatically in `npm run build` and on every Vercel deployment. |
 | `AUTH_SECRET` | Yes | HMAC key for signed cookies. Falls back to a value derived from the Google client secret. Generate with `openssl rand -base64 32`. |
 | `GOOGLE_CLIENT_ID` | Yes | OAuth client ID. |
 | `GOOGLE_CLIENT_SECRET` | Yes | OAuth client secret. |
@@ -65,7 +66,7 @@ Google SSO is the only way in, so a working setup needs `GOOGLE_CLIENT_ID`, `GOO
 2. In Vercel, **Add New → Project** and import it. The defaults work (Next.js is detected, Node 20+).
 3. Add the **Neon** integration in **Storage** (Vercel injects `DATABASE_URL` and the `PG*` variables into Preview and Production).
 4. Add the auth variables in **Settings → Environment Variables**, then redeploy. Environment variables for Edge Middleware are read at build time, so set them before building.
-5. Create the `user_state` table once: run `db/schema.sql` in Neon's SQL editor (Vercel → Storage → Open in Neon), or copy `DATABASE_URL_UNPOOLED` into `.env.local` and run `npm run db:migrate`.
+5. That is it for the schema: `npm run build` applies pending migrations (`node-pg-migrate`) before `next build`, so the first deployment creates `user_state` and later ones roll forward. A Vercel build fails on purpose if `DATABASE_URL_UNPOOLED` is missing, rather than deploying against a stale schema.
 
 The runtime requirements are outbound HTTPS requests to the market-data providers, Google's OAuth endpoints and open.er-api.com, plus Neon over HTTPS. No cron jobs, queues or other services are needed.
 
@@ -138,7 +139,7 @@ GOOGLE_AUTH_MOCK=1 npm run dev
 
 | Where | What |
 | --- | --- |
-| `db/schema.sql` | `user_state` table: `user_id` (verified email) plus `favorites`, `preferences`, `recent_searches` JSONB and `updated_at`. |
+| `migrations/` | Versioned `node-pg-migrate` SQL migrations. `1795887986265_init-user-state.sql` is the baseline: `user_id` (verified email) plus `favorites`, `preferences`, `recent_searches` JSONB and `updated_at`. |
 | `src/app/api/user/state` | `GET` returns the document (`exists: false` when no row yet); `PUT` upserts it. Both `no-store`, both require a session. |
 | `src/lib/user-state-repo.ts` | SQL reads/writes; JSON columns are normalised on the way out. |
 | `src/lib/user-state-sync.tsx` | Debounced write-through from the Zustand stores, plus boot-time reconciliation. |
