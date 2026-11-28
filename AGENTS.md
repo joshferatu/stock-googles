@@ -118,7 +118,7 @@ Rules:
 - **Identity never comes from the client.** `currentUserEmail(request)` verifies the `sg_session` cookie. Never accept a user id, email or workspace from the body or query string.
 - **Never cache this data.** `/api/user/state` responds `no-store` (use `jsonNoStore`), and the query is excluded from the persisted TanStack cache (`providers.tsx`) so a restored copy cannot shadow a newer one from another device.
 - **Migration from the localStorage era is automatic**: if the account has no row but the browser does, the local copy is pushed on first boot. `sg:user-state:pending:v1` marks a write that has not reached the server yet.
-- Schema changes: `npm run migrate:create -- <name>`, write the SQL between `-- Up Migration` and `-- Down Migration`, then `npm run migrate:up`. Never edit an applied migration; add another one. Update `user-state.ts`, `user-state-schema.ts`, `user-state-repo.ts` and the privacy policy in the same change.
+- Schema changes: `npm run migrate:create -- <name>`, write the SQL between `-- Up Migration` and `-- Down Migration`, then `npm run migrate:up`. Never edit an applied migration; add another one. Update `user-state.ts`, `user-state-schema.ts`, `user-state-repo.ts` and the privacy policy in the same change. Full workflow, including the throwaway-Postgres check and rollback policy: `doc/database-migrations.md`.
 
 ## Provider notes (important)
 

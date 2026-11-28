@@ -144,6 +144,8 @@ GOOGLE_AUTH_MOCK=1 npm run dev
 | `src/lib/user-state-repo.ts` | SQL reads/writes; JSON columns are normalised on the way out. |
 | `src/lib/user-state-sync.tsx` | Debounced write-through from the Zustand stores, plus boot-time reconciliation. |
 
+Schema changes are versioned in `migrations/` and applied automatically by `npm run build`. The full workflow — creating a migration, verifying it locally, rolling back, troubleshooting — lives in [`doc/database-migrations.md`](doc/database-migrations.md).
+
 The database is the source of truth; `localStorage` is a cache. On boot the client does one `GET`:
 
 - no row yet, but the browser has data → the local copy is pushed (first run after the localStorage era);
