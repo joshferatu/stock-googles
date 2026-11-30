@@ -72,13 +72,20 @@ The runtime requirements are outbound HTTPS requests to the market-data provider
 
 ## Authentication (Private Alpha)
 
-The app is labelled **Private Alpha — early access; data and features may change**. Google SSO is the only gate:
+The app is labelled **Private Alpha — early access; data and features may change**. There are two ways in, both landing on the same 30-day session:
 
-- **Google SSO** (`/login/google`) — authorization code + PKCE, verified email, gmail.com domain. Issues a 30-day session whose payload carries the verified email. `/login` forwards here so the OAuth client's registered home page keeps working.
+- **Google SSO** (`/login/google`) — authorization code + PKCE, verified email, gmail.com domain. `/login` shows this alongside the password form so the OAuth client's registered home page keeps working.
+- **Username + password** (`/login`) — accounts exist only by invitation. An administrator signs in, opens `/admin/invitations`, and sends the generated `/register?token=…` link. The link is single-use, expires after 24 hours and is validated on the server before the form renders. Registration signs the new account in automatically.
 
-There is no shared-password screen any more: an identity is required because favourites and preferences are stored per account.
+There is no self-service signup, password reset or email verification: password accounts have no email, and there is no shared-password screen. An identity is required because favourites and preferences are stored per account.
 
-Settings shows the signed-in email next to **Sign out**. Sign out clears local cookies only; it does not sign out of Google. Google SSO identifies the user; it does **not** fetch market data or use Google Finance.
+To create the first administrator, sign in with Google once, then run:
+
+```sql
+UPDATE public.users SET is_admin = true WHERE lower(identifier) = lower('you@gmail.com');
+```
+
+Settings shows the signed-in identifier (email or username) next to **Sign out**. Sign out clears local cookies only; it does not sign out of Google. Google SSO identifies the user; it does **not** fetch market data or use Google Finance.
 
 ### Create the Google OAuth client
 
@@ -108,13 +115,14 @@ There is no official shared client to reuse; each deployment needs its own OAuth
 
 | Variable | Value |
 | --- | --- |
-| `AUTH_SECRET` | `openssl rand -base64 32` |
+| `AUTH_SECRET` | `openssl rand -base64 32` (also enables password accounts) |
 | `DATABASE_URL` | Injected by the Vercel Neon integration. |
 | `GOOGLE_CLIENT_ID` | From the OAuth client. |
 | `GOOGLE_CLIENT_SECRET` | From the OAuth client. Keep it out of git. |
 | `GOOGLE_ALLOWED_DOMAIN` | `gmail.com` (default). |
 | `NEXT_PUBLIC_SITE_URL` | `https://stock-googles.vercel.app` |
 | `GOOGLE_AUTH_MOCK` | Leave unset in production. |
+| `AUTH_DB_MOCK` | Test-only; leave unset in production. |
 
 Set these in Vercel → **Settings → Environment Variables** and redeploy. Middleware env vars are read at build time.
 
@@ -131,15 +139,16 @@ GOOGLE_AUTH_MOCK=1 npm run dev
 ### Session details
 
 - OAuth state + PKCE verifier: signed HttpOnly `sg_oauth`, 10 minutes, single-use.
-- Session: signed HttpOnly `sg_session`, 30 days, contains the verified email.
-- Tokens are HMAC-SHA256 and stateless. Sessions without an email are rejected, so legacy password-gate cookies no longer work.
+- Session: signed HttpOnly `sg_session`, 30 days, carries the user id plus the verified email (SSO) or username (password).
+- Tokens are HMAC-SHA256 and stateless. A session without an email or username is rejected, so legacy password-gate cookies no longer work.
+- Password hashes are Argon2id (19 MiB, two passes); passwords are never stored or logged.
 - Logout clears both cookies locally; the database row is untouched.
 
 ## User data (Neon)
 
 | Where | What |
 | --- | --- |
-| `migrations/` | Versioned `node-pg-migrate` SQL migrations. `1795887986265_init-user-state.sql` is the baseline: `user_id` (verified email) plus `favorites`, `preferences`, `recent_searches` JSONB and `updated_at`. |
+| `migrations/` | Versioned `node-pg-migrate` SQL migrations. `1795887986265_init-user-state.sql` is the baseline: `user_id` (email or username) plus `favorites`, `preferences`, `recent_searches` JSONB and `updated_at`. `1796050963970_add-users.sql` / `…_add-invitations.sql` add the auth tables. |
 | `src/app/api/user/state` | `GET` returns the document (`exists: false` when no row yet); `PUT` upserts it. Both `no-store`, both require a session. |
 | `src/lib/user-state-repo.ts` | SQL reads/writes; JSON columns are normalised on the way out. |
 | `src/lib/user-state-sync.tsx` | Debounced write-through from the Zustand stores, plus boot-time reconciliation. |
@@ -235,13 +244,21 @@ All market routes validate input with Zod and return `{ error }` with an appropr
 ## Tests
 
 ```bash
-npm test            # Vitest unit tests (adapters, formats, session, user state, cache, store)
+npm test            # Vitest unit tests (adapters, formats, session, user state, cache, store, auth)
+npm run test:integration  # auth SQL against a throwaway Postgres (DATABASE_URL_TEST)
 npm run test:e2e    # Playwright smoke tests (mocked market APIs + user state, real auth)
 npm run typecheck
 npm run lint
 ```
 
-Playwright needs Chromium (`npx playwright install chromium`, or `--with-deps` on Linux CI). The e2e suite builds the app, starts a production server on port `3100` with `AUTH_SECRET=test-secret` and `GOOGLE_AUTH_MOCK=1`, blocks service workers, intercepts market APIs and stubs `/api/user/state` with an in-memory row (no database needed). The login helper completes the Google mock gate.
+`npm run test:integration` skips itself when `DATABASE_URL_TEST` is unset. For a local run:
+
+```bash
+docker run --rm -d --name sg-pg-auth -e POSTGRES_PASSWORD=postgres -p 55433:5432 postgres:16-alpine
+DATABASE_URL_TEST=postgres://postgres:postgres@127.0.0.1:55433/postgres npm run test:integration
+```
+
+Playwright needs Chromium (`npx playwright install chromium`, or `--with-deps` on Linux CI). The e2e suite builds the app, starts a production server on port `3100` with `AUTH_SECRET=test-secret`, `GOOGLE_AUTH_MOCK=1` and `AUTH_DB_MOCK=1`, blocks service workers, intercepts market APIs and stubs `/api/user/state` with an in-memory row (no database needed). Auth and invitation routes run for real against the in-memory store.
 
 ## Project notes
 

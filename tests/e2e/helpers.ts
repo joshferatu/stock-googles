@@ -320,8 +320,8 @@ export async function mockMarketApi(
     const url = new URL(route.request().url());
     const path = url.pathname;
 
-    // Let the real auth endpoints run (mock Google, session, logout).
-    if (path.startsWith("/api/auth/")) {
+    // Let the real auth endpoints run (mock Google, session, logout, invitations).
+    if (path.startsWith("/api/auth/") || path.startsWith("/api/admin/")) {
       return route.fallback();
     }
 

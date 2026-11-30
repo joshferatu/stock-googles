@@ -8,7 +8,7 @@ Guidance for AI coding agents working in this repository. Read it before changin
 
 Hard constraints:
 
-- **One database, one purpose.** Postgres (Neon, provisioned through Vercel) stores *only* per-user favourites, display preferences and recent searches, keyed by the verified Google email. No other server-side state: no sessions table, no analytics store, no quote caching in the database.
+- **One database, one purpose.** Postgres (Neon, provisioned through Vercel) stores per-user favourites, display preferences and recent searches, plus the authentication records that gate access: `users` (one row per Google email or password username) and single-use `invitations`. No sessions table (the session is a signed cookie), no analytics store, no quote caching in the database.
 - **The database is the source of truth for user data; `localStorage` is a cache.** Every change is written through to `/api/user/state`. Reads fall back to the browser copy when the API is unreachable.
 - **Keyless public APIs with a provider chain.** Yahoo Finance is primary; StockAnalysis, TradingView, CNBC, Nasdaq, Google News RSS and open.er-api.com provide fallbacks. No paid keys.
 - **Thin server.** Next.js route handlers proxy and normalise upstream data, or read/write the single `user_state` table. No background workers, no queues.
@@ -23,6 +23,7 @@ npm run start       # serve the production build
 npm run typecheck   # tsc --noEmit
 npm run lint        # eslint .
 npm test            # Vitest unit tests
+npm run test:integration  # auth SQL against a throwaway Postgres (needs DATABASE_URL_TEST)
 npm run test:e2e    # Playwright (builds, starts :3100, mocks market APIs + user state)
 npm run migrate:up  # apply pending migrations (also runs inside npm run build)
 npm run icons       # regenerate PWA PNGs from public/icons/*.svg
@@ -36,14 +37,16 @@ Never run `next dev` and `next start` at the same time: they share `.next` and c
 | --- | --- |
 | `DATABASE_URL` | Neon pooled connection string. Injected by the Vercel Neon integration into Preview/Production only, as an **encrypted** variable: `vercel env pull` writes the literal placeholder `[SENSITIVE]`, so copy the value from Vercel → Storage → Neon → `.env.local` for local work. |
 | `DATABASE_URL_UNPOOLED` | Direct connection; used by `node-pg-migrate` (`npm run migrate:up`). |
-| `AUTH_SECRET` | HMAC key for signed cookies. Falls back to a value derived from `GOOGLE_CLIENT_SECRET`, and to a local-only constant in mock mode. |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OIDC. Both are required — Google SSO is the only gate. |
+| `AUTH_SECRET` | HMAC key for signed cookies. Falls back to a value derived from `GOOGLE_CLIENT_SECRET`, and to a local-only constant in mock mode. Setting it also enables username/password sign-in. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OIDC. Both are required for SSO; without `AUTH_SECRET` Google is the only gate. |
 | `GOOGLE_ALLOWED_DOMAIN` | Allowed Google email domain. Defaults to `gmail.com`. |
 | `GOOGLE_AUTH_MOCK` | Local/E2E only; simulates Google. Ignored when `VERCEL_ENV=production`. |
 | `NEXT_PUBLIC_SITE_URL` | Canonical origin; builds the OAuth redirect URI and Open Graph metadata. |
 | `NEXT_PUBLIC_CONTACT_EMAIL` | Privacy contact shown on the public `/privacy` page. |
 
-`AUTH_PASSWORD` is retired. It is no longer read anywhere; do not reintroduce it.
+`AUTH_PASSWORD` is retired. It is no longer read anywhere; do not reintroduce it. Password accounts are individual `public.users` rows created from an invitation, not a shared secret.
+
+`AUTH_DB_MOCK=1` and `AUTH_MOCK_ADMIN_EMAIL` are test-only: they swap the Postgres auth repo for an in-memory store and are ignored when `VERCEL_ENV=production`. Never use them in a deployment.
 
 `middleware.ts` reads auth env at **build time** (Edge runtime inlining). Changing these variables requires a rebuild/redeploy. The login routes and `/api/user/state` read env at runtime.
 
@@ -58,8 +61,13 @@ src/app/
   api/                    proxy routes: search, quotes, chart, news, movers,
                           markets, fx
   api/user/state/         per-user document: GET + PUT (session required)
-  api/auth/               google/{start,callback,mock}, logout, session
-  login/                  /login redirects to /login/google (Google only)
+  api/auth/               google/{start,callback,mock}, login (password), register,
+                          invite (token check), logout, session
+  api/admin/invitations/  admin-only list, create, reactivate, remove
+  login/                  /login shows Google + password sign-in
+  login/google/           Google-only screen (kept as the OAuth client home page)
+  register/               invitation-only account creation
+  admin/invitations/      invitation console (404 unless is_admin)
   privacy/                public privacy policy (no login, Google OAuth review)
   offline/                PWA fallback page
 src/components/           dashboard, stock, search, settings, UI primitives
@@ -80,17 +88,22 @@ src/lib/
   user-state-schema.ts    Zod validation for PUT /api/user/state
   user-state-repo.ts      user_state SQL reads/writes
   user-state-sync.tsx     store ↔ API write-through used by Providers
-  current-user.ts         verified email from the session cookie
+  current-user.ts         verified identifier from the session cookie
+  auth/                   users + invitations: SQL repo, in-memory test store,
+                          Argon2id hashing, validators, rate limits, admin guard
   favorites-store.ts      Zustand + persist (localStorage cache of watchlist)
   settings-store.ts       theme + display currency (localStorage cache)
   recent-searches.ts      Zustand + persist (localStorage cache)
   session.ts              signed session/OAuth tokens; Web Crypto only (edge-safe)
+                          (payload: sub, identifier as username/email, exp)
   google.ts               Google OIDC helpers (auth URL, token exchange, userinfo)
   http.ts                 JSON response helpers + Cache-Control policy
   ranges.ts               chart range → Yahoo range/interval/TTL mapping
   universe.ts             index list + 136-symbol movers universe
-src/middleware.ts         Google-session gate
-tests/unit/               Vitest tests (adapters, formats, session, user state, cache, store)
+src/middleware.ts         session gate (SSO or password session)
+tests/unit/               Vitest tests (adapters, formats, session, user state, cache,
+                          store, auth validators/routes)
+tests/integration/        auth SQL against a real Postgres (skipped without DATABASE_URL_TEST)
 tests/e2e/                Playwright specs + deterministic mock fixtures
 ```
 
@@ -100,11 +113,11 @@ Data flow, user data: Zustand store → `UserStateSync` (600 ms debounce) → `P
 
 ## User state (Neon)
 
-One row per verified Google email in `public.user_state`:
+One row per signed-in account in `public.user_state`, keyed by the session identifier:
 
 | Column | Type | Notes |
 | --- | --- | --- |
-| `user_id` | `text` primary key | Lower-cased verified email from the session cookie. |
+| `user_id` | `text` primary key | `sessionKey()`: lower-cased Google email for SSO, username for password accounts. |
 | `favorites` | `jsonb` | `{ symbol, name, exchange, quoteType, addedAt }[]`, max 200. |
 | `preferences` | `jsonb` | `{ theme, displayCurrency }`. |
 | `recent_searches` | `jsonb` | `{ symbol, name, exchangeName, quoteType }[]`, max 8. |
@@ -115,7 +128,7 @@ Rules:
 - **Whole-document writes only.** The UI replaces a collection atomically, so `PUT` sends the full `{ favorites, preferences, recentSearches }` and the repo upserts. A missing collection is a validation error: a partial payload must never blank a row.
 - **Bounds live in `src/lib/user-state.ts`** (`MAX_FAVORITES`, `RECENT_SEARCH_LIMIT`) and are reused by the Zod schema, so the client cache, API and database agree.
 - **Writes are strict, reads are lenient.** Zod rejects unknown enum values on `PUT`; `parseFavorites`/`parsePreferences` normalise whatever the database returns (older rows, hand-edited JSON).
-- **Identity never comes from the client.** `currentUserEmail(request)` verifies the `sg_session` cookie. Never accept a user id, email or workspace from the body or query string.
+- **Identity never comes from the client.** `currentSession(request)` verifies the `sg_session` cookie and `currentUserKey(request)` derives the row key. Never accept a user id, email, username or workspace from the body or query string.
 - **Never cache this data.** `/api/user/state` responds `no-store` (use `jsonNoStore`), and the query is excluded from the persisted TanStack cache (`providers.tsx`) so a restored copy cannot shadow a newer one from another device.
 - **Migration from the localStorage era is automatic**: if the account has no row but the browser does, the local copy is pushed on first boot. `sg:user-state:pending:v1` marks a write that has not reached the server yet.
 - Schema changes: `npm run migrate:create -- <name>`, write the SQL between `-- Up Migration` and `-- Down Migration`, then `npm run migrate:up`. Never edit an applied migration; add another one. Update `user-state.ts`, `user-state-schema.ts`, `user-state-repo.ts` and the privacy policy in the same change. Full workflow, including the throwaway-Postgres check and rollback policy: `doc/database-migrations.md`.
@@ -152,16 +165,17 @@ Rules:
 4. CDN: route `Cache-Control` via `jsonOk` (`s-maxage`, `stale-while-revalidate`). Keep TTLs aligned with `src/lib/ranges.ts` and the route.
 5. Service worker: static/navigation only. **API responses are intentionally not cached** because auth must stay live; browser query persistence covers offline reads.
 
-## Auth (Private Alpha, Google only)
+## Auth (Google SSO + invitation-only passwords)
 
-- **One gate — Google OIDC.** `/login/google` → `/api/auth/google/start` (random state + PKCE S256, signed 10-minute `sg_oauth` cookie) → Google → `/api/auth/google/callback`. The callback exchanges the code, reads Google userinfo, requires `email_verified` and an address in `GOOGLE_ALLOWED_DOMAIN` (default `gmail.com`), then issues a 30-day `sg_session` containing the email.
-- **The retired shared-password gate is gone.** Do not reinstate `AUTH_PASSWORD`, `sg_gate` or a password route. Sessions without an email are rejected by `verifySessionToken`, so old cookies are invalid.
-- **Tokens:** `base64url(JSON).base64url(HMAC-SHA256)` with an `exp` claim. Use `safeNextPath` for all redirects.
-- **Middleware:** `open` → no auth; `google`/`mock` → a session with an email. Public: `/login`, `/login/google`, `/privacy`, `/api/auth/*`, `/offline`, PWA assets. `/login` forwards to `/login/google` (kept because it is the OAuth client's registered home page).
-- **Settings/logout:** `/api/auth/session` returns `email`, `name`, `mode`, `sso`; Settings shows the email next to Sign out. Logout clears `sg_session` and `sg_oauth` locally; it does not sign out of Google and does not delete the database row.
-- **Mock mode:** `GOOGLE_AUTH_MOCK=1` (local/E2E) turns `/login/google` into an email form and enables `/api/auth/google/mock`. `googleAuthConfig()` ignores it when `VERCEL_ENV=production`. Do not use it as a production login.
+- **Google OIDC.** `/login/google` → `/api/auth/google/start` (random state + PKCE S256, signed 10-minute `sg_oauth` cookie) → Google → `/api/auth/google/callback`. The callback exchanges the code, reads Google userinfo, requires `email_verified` and an address in `GOOGLE_ALLOWED_DOMAIN` (default `gmail.com`), best-effort upserts the `users` row (`ensureSsoUserRow`, skipped without a database), then issues a 30-day `sg_session` with the email and user id. Google stays the only self-service path.
+- **Password accounts are invitation-only.** There is no signup form and no email: `/register?token=…` server-validates the token before rendering, then creates the user and consumes the invitation in one SQL CTE (`REGISTER_SQL`, `SELECT … FOR UPDATE` so two requests cannot share a token). `/api/auth/login` verifies Argon2id hashes; unknown usernames still pay a dummy verify so timing does not reveal existence, and every failure returns the same 401.
+- **Tokens:** `base64url(JSON).base64url(HMAC-SHA256)` with an `exp` claim. `SessionData` carries `sub` (users.id), `email`, `username` or neither; `sessionKey()` yields the lower-cased email for SSO or the username for password accounts. Use `safeNextPath` for all redirects.
+- **Middleware:** `open` mode without `AUTH_SECRET` → no auth; otherwise a session with an `email` or `username` is required (`authConfig().required`). Public: `/login`, `/login/google`, `/register`, `/privacy`, `/api/auth/*`, `/offline`, PWA assets. `/admin/*` is a page-level 404 for non-admins, with the invitation API returning 404 too.
+- **Settings/logout:** `/api/auth/session` returns `email`, `username`, `authMethod`, `name`, `mode`, `sso`, `required`; Settings shows the identifier and how it signed in. Logout clears `sg_session` and `sg_oauth` locally; it does not sign out of Google and does not delete the database row.
+- **Rate limits** (`src/lib/auth/rate-limit.ts`): 5 login attempts per 15 min per username and per IP, 5 registrations per 15 min per IP, 60 token checks per minute per IP. The shared Upstash window degrades to an in-process window; it never fails closed.
+- **Mock mode:** `GOOGLE_AUTH_MOCK=1` (local/E2E) turns the Google block into an email form and enables `/api/auth/google/mock`. `googleAuthConfig()` ignores it when `VERCEL_ENV=production`. Do not use it as a production login.
 - **Identity only:** Google SSO never touches market data; do not add Google Finance/Sheets calls here.
-- Never log or expose `AUTH_SECRET`, `GOOGLE_CLIENT_SECRET`, `DATABASE_URL`, OAuth codes or session tokens. Keep PKCE and state verification intact.
+- Never log or expose `AUTH_SECRET`, `GOOGLE_CLIENT_SECRET`, `DATABASE_URL`, OAuth codes, session tokens, passwords, password hashes or invitation tokens. Keep PKCE and state verification intact.
 
 ## Frontend conventions
 
@@ -188,8 +202,9 @@ Rules:
 
 ## Tests
 
-- Unit tests must not hit the network or a database. Mock `fetch`, `clearMemoCache()` between provider tests, and mock `@/lib/user-state-repo` (route tests) or `@/lib/db` (repo tests) instead of connecting to Neon.
-- Playwright runs against a **production build** on port `3100` with `AUTH_SECRET=test-secret` and `GOOGLE_AUTH_MOCK=1`. Market APIs and `/api/user/state` are intercepted in `tests/e2e/helpers.ts`; the mock login, session and logout use the real route handlers. `mockMarketApi(page)` returns a handle (`seedFavorites`, `seedUserState`, `userState`) backed by an in-memory row.
+- Unit tests must not hit the network or a database. Mock `fetch`, `clearMemoCache()` between provider tests, and mock `@/lib/user-state-repo` (route tests) or `@/lib/db` (repo tests) instead of connecting to Neon. Auth route tests use the in-memory store (`AUTH_DB_MOCK=1`, `resetMemoryAuthStore()`/`resetAuthRepoCache()`/`resetRateLimits()`).
+- `npm run test:integration` executes the real auth SQL against a throwaway Postgres (`DATABASE_URL_TEST`, e.g. `docker run --rm -d --name sg-pg-auth -e POSTGRES_PASSWORD=postgres -p 55433:5432 postgres:16-alpine`). It applies the migrations' Up sections and is skipped when the variable is unset, so `npm test` stays offline.
+- Playwright runs against a **production build** on port `3100` with `AUTH_SECRET=test-secret`, `GOOGLE_AUTH_MOCK=1` and `AUTH_DB_MOCK=1`/`AUTH_MOCK_ADMIN_EMAIL=admin@gmail.com` (in-memory auth). Market APIs and `/api/user/state` are intercepted in `tests/e2e/helpers.ts`; auth and admin route handlers are real (`/api/auth/*` and `/api/admin/*` fall through). `mockMarketApi(page)` returns a handle (`seedFavorites`, `seedUserState`, `userState`) backed by an in-memory row.
 - `serviceWorkers: "block"` is set because a controlling service worker bypasses `page.route()`.
 - Screenshots/traces go to `test-results/` (gitignored). Do not commit generated artifacts.
 - The login helper waits for the dashboard URL; if a test hangs on login, check the dev server build state first.
@@ -203,16 +218,18 @@ Rules:
 - **Change movers coverage:** edit `MOVERS_UNIVERSE`; keep the list at a size that respects Yahoo's 20-symbol batches and the 60 s function limit.
 - **Swap data provider:** implement the adapter in `src/lib/` returning normalised types, then call it from the route handlers. Do not change component contracts.
 - **Add persisted user data:** add the field to `UserState` in `src/lib/user-state.ts`, normalise it in `parseUserState`, bound it in `user-state-schema.ts`, add the column/JSON key in a new migration + `user-state-repo.ts`, then read/write it in `snapshotUserState`/`applyUserState`. Bump `USER_STATE_VERSION` if the shape changes. Update `/privacy` when what you store changes.
-- **Add another auth method:** issue the same `sg_session` payload (with a verified email) through `createSessionToken`. The middleware does not need to know the provider.
+- **Invite someone:** sign in with Google or a password, get promoted with `UPDATE public.users SET is_admin = true WHERE lower(identifier) = lower('<email>');`, then open `/admin/invitations`. Invitations last 24 h, are single-use and are never deleted after use; only expired unconsumed rows can be reactivated, only unconsumed rows removed.
+- **Add another auth method:** issue the same `sg_session` payload (`sub`, plus `email` or `username`) through `createSessionToken` and make sure `sessionKey()` resolves. The middleware does not need to know the provider.
 - **Change the Google policy:** the domain allowlist lives in `googleAuthConfig()` (`GOOGLE_ALLOWED_DOMAIN`, default `gmail.com`); email verification happens in the callback. Do not trust a client-supplied email.
 - **Data practices change:** update `src/app/privacy/page.tsx` (and its "Last updated" date) whenever collection, processors, cookies or retention change. It is the URL submitted to Google.
 - **Icons:** `public/icons/icon.svg` is the full logo (app icons + `src/app/icon.png`); `emblem.svg` is the wordmark-free mark used in the UI; the maskable and Apple touch variants are composed from `icon.svg` on a full-bleed square. Edit the SVGs, then `npm run icons`.
 
 ## Do not
 
-- Add tables, columns or server state for anything other than per-user favourites, preferences and recent searches.
+- Add tables, columns or server state for anything other than per-user favourites/preferences/recent searches and the `users`/`invitations` auth records.
+- Add self-service signup, password reset, email verification or an admin UI for editing users.
 - Cache `/api/user/state`, memoize per-user data, or service-worker-cache API responses.
-- Read `AUTH_PASSWORD` or reintroduce the password gate.
+- Read `AUTH_PASSWORD` or reintroduce a shared password gate; passwords are per-user rows.
 - Trust a client-supplied identity (email, user id, workspace).
 - Hardcode provider keys, secrets or connection strings.
 - Log `DATABASE_URL`, cookies or OAuth tokens.
@@ -223,4 +240,4 @@ Rules:
 
 ## Deployment
 
-Vercel detects Next.js automatically. Provision Neon from **Storage**, set the Google OAuth variables, rebuild after changing any auth variable, and deploy: `npm run build` applies pending migrations with `node-pg-migrate` before `next build`, so no manual SQL step is needed. A Vercel build without `DATABASE_URL_UNPOOLED` fails instead of deploying a stale schema. No cron jobs or other storage provisioning are required.
+Vercel detects Next.js automatically. Provision Neon from **Storage**, set `AUTH_SECRET` (required for password login), the Google OAuth variables, rebuild after changing any auth variable, and deploy: `npm run build` applies pending migrations with `node-pg-migrate` before `next build`, so the `users`/`invitations` tables arrive automatically. A Vercel build without `DATABASE_URL_UNPOOLED` fails instead of deploying a stale schema. After deploying, promote the first admin with the SQL in `migrations/1796050963970_add-users.sql`. No cron jobs or other storage provisioning are required.

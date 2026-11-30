@@ -45,9 +45,9 @@ test.describe("dashboard", () => {
 test.describe("private alpha auth", () => {
   test("Google sign-in opens the app, shows the email and signs out", async ({ page }) => {
     await mockMarketApi(page);
-    // The retired password URL still works: it forwards to Google.
+    // `/login` is the OAuth client's registered home page and shows both sign-in methods.
     await page.goto("/login");
-    await expect(page).toHaveURL(/\/login\/google/);
+    await expect(page).toHaveURL(/\/login$/);
     await expect(page.getByText(/early access; data and features may change/)).toBeVisible();
 
     await page.getByLabel("Google email").fill("alpha@gmail.com");

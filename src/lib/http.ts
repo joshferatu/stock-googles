@@ -22,10 +22,10 @@ export function jsonNoStore(data: unknown, status = 200) {
   });
 }
 
-export function jsonError(message: string, status = 500) {
+export function jsonError(message: string, status = 500, headers: Record<string, string> = {}) {
   return NextResponse.json({ error: message }, {
     status,
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": "no-store", ...headers },
   });
 }
 

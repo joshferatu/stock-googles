@@ -1,14 +1,17 @@
-import { redirect } from "next/navigation";
+import { LoginScreen } from "@/components/login-screen";
 
 export const metadata = {
   title: "Sign in",
 };
 
 /**
- * Google SSO is the only gate. This route is kept so the OAuth client's
- * registered home page (`/login`) and older links keep working; middleware
- * normally redirects before this renders.
+ * Kept as the OAuth client's registered home page and for older links. It now
+ * offers both Google SSO and an invited password account.
  */
-export default function LoginPage() {
-  redirect("/login/google");
+export default function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string | string[]; error?: string | string[] }>;
+}) {
+  return <LoginScreen searchParams={searchParams} />;
 }

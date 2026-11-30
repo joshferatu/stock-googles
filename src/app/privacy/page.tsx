@@ -18,7 +18,7 @@ export default function PrivacyPage() {
           Stock <span className="text-accent">Googles</span>
         </Link>
         <h1 className="mt-4 text-3xl font-semibold tracking-tight">Privacy Policy</h1>
-        <p className="mt-2 text-xs text-muted">Last updated: 28 November 2026</p>
+        <p className="mt-2 text-xs text-muted">Last updated: 30 November 2026</p>
         <PrivateAlphaBadge className="mt-3 justify-start" withCopy />
       </header>
 
@@ -44,9 +44,21 @@ export default function PrivacyPage() {
               request or access Gmail, Drive, Calendar, Contacts, Photos, or any other Google data.
             </li>
             <li>
+              <strong className="text-fg">Password account identity.</strong> Accounts created from an
+              invitation sign in with a username and password instead of Google. We store the username and a
+              salted Argon2id hash of the password; we never store the password itself and we do not ask for an
+              email address.
+            </li>
+            <li>
+              <strong className="text-fg">Invitations.</strong> Administrators create single-use invitation
+              links. The database stores the link token, who created it, when it expires and, once used, which
+              account consumed it. Invitation tokens are not personal data, but they are treated like passwords
+              and are never logged.
+            </li>
+            <li>
               <strong className="text-fg">Session data.</strong> A signed, HttpOnly cookie stores your verified
-              email and the session expiry so you stay signed in for up to 30 days. A short-lived cookie carries
-              the Google OAuth state/PKCE handshake.
+              email (or, for password accounts, your username) and the session expiry so you stay signed in for
+              up to 30 days. A short-lived cookie carries the Google OAuth state/PKCE handshake.
             </li>
             <li>
               <strong className="text-fg">Favourites and preferences.</strong> Your watchlist, theme, display
@@ -85,7 +97,9 @@ export default function PrivacyPage() {
               <tbody className="divide-y divide-border/70">
                 <tr>
                   <td className="px-3 py-2 font-mono text-[11px] text-fg">sg_session</td>
-                  <td className="px-3 py-2">Keeps you signed in; contains your verified email.</td>
+                  <td className="px-3 py-2">
+                    Keeps you signed in; contains your verified email or your username.
+                  </td>
                   <td className="px-3 py-2">30 days</td>
                 </tr>
                 <tr>
@@ -113,15 +127,16 @@ export default function PrivacyPage() {
         <section>
           <h2 className="mb-2 text-sm font-semibold text-fg">4. How we use data</h2>
           <ul className="list-disc space-y-1.5 pl-5">
-            <li>Authenticate you with Google and keep you signed in.</li>
-            <li>Show the signed-in email in Settings.</li>
+            <li>Authenticate you with Google or with a username and password, and keep you signed in.</li>
+            <li>Show the signed-in email or username in Settings.</li>
+            <li>Operate single-use invitation links and record who created and used them.</li>
             <li>Store your favourites, display preferences and recent searches and sync them to your account.</li>
             <li>Operate, secure, debug and improve the service.</li>
           </ul>
           <p className="mt-3">
             Where data-protection law applies, we rely on your consent for Google sign-in, our legitimate
             interests in operating and securing the app, and your choices about local storage. You can withdraw
-            consent by signing out and not using Google sign-in again.
+            consent by signing out and asking us to delete the account.
           </p>
         </section>
 
@@ -137,8 +152,9 @@ export default function PrivacyPage() {
               by Google.
             </li>
             <li>
-              <strong className="text-fg">Neon</strong> — the Postgres database that stores your favourites,
-              preferences and recent searches, keyed by your Google email address.
+              <strong className="text-fg">Neon</strong> — the Postgres database that stores your account row
+              (email or username, password hash for password accounts), your favourites, preferences and recent
+              searches, and the invitation records.
             </li>
             <li>
               <strong className="text-fg">Market-data providers</strong> — Yahoo Finance, CNBC, StockAnalysis,
@@ -173,8 +189,13 @@ export default function PrivacyPage() {
           <ul className="list-disc space-y-1.5 pl-5">
             <li>Session cookie: up to 30 days; OAuth state: 10 minutes.</li>
             <li>
-              Favourites, preferences and recent searches: until you ask us to delete them or the deployment is
-              retired. The browser cache can be cleared at any time and is rebuilt from the database.
+              Account row, favourites, preferences and recent searches: until you ask us to delete them or the
+              deployment is retired. The browser cache can be cleared at any time and is rebuilt from the
+              database.
+            </li>
+            <li>
+              Invitations: kept after use so administrators can audit them; a used invitation never contains a
+              password or a session.
             </li>
             <li>Hosting and database logs: according to Vercel&apos;s and Neon&apos;s retention settings.</li>
             <li>The app does not store Google access or refresh tokens.</li>
@@ -185,7 +206,8 @@ export default function PrivacyPage() {
           <h2 className="mb-2 text-sm font-semibold text-fg">7. Security</h2>
           <p>
             The app is served over HTTPS. Session and OAuth cookies are HttpOnly, SameSite=Lax and Secure in
-            production, and tokens are signed with HMAC-SHA256. The database connection string is a server-side
+            production, and tokens are signed with HMAC-SHA256. Passwords are hashed with Argon2id and compared
+            in constant time; sign-in attempts are rate-limited. The database connection string is a server-side
             environment variable and is never exposed to the browser; per-user rows are read only for the
             signed-in email. No method of transmission or storage is
             completely secure, so we cannot guarantee absolute security.
@@ -197,8 +219,9 @@ export default function PrivacyPage() {
           <ul className="list-disc space-y-1.5 pl-5">
             <li>Sign out at any time from Settings; this clears the session cookie.</li>
             <li>
-              Ask us to delete your stored favourites, preferences and recent searches; because they are keyed by
-              your email address, that removes the account&apos;s row from the database.
+              Ask us to delete your account and its stored favourites, preferences and recent searches; because
+              they are keyed by your email address or username, that removes the account&apos;s rows from the
+              database.
             </li>
             <li>Clear cookies and site data in your browser to remove the local cache.</li>
             <li>

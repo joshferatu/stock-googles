@@ -6,6 +6,7 @@ import {
   GoogleAuthError,
   googleRedirectUri,
 } from "@/lib/google";
+import { ensureSsoUserRow } from "@/lib/auth/sso";
 import {
   authConfig,
   cookieOptions,
@@ -63,7 +64,9 @@ export async function GET(request: NextRequest) {
     if (!user.emailVerified) return fail("unverified");
     if (!isAllowedGoogleEmail(user.email, config.google.allowedDomain)) return fail("domain");
 
+    const ssoUser = await ensureSsoUserRow(user.email);
     const { token } = await createSessionToken(config.secret, {
+      sub: ssoUser?.id,
       email: user.email,
       name: user.name,
     });

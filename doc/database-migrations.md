@@ -100,6 +100,27 @@ npm run migrate -- up --dry-run
   the schema change, but keep them short; each migration runs in a single
   transaction by default (`--single-transaction true`).
 
+## Auth tables
+
+`1796050963970_add-users.sql` creates `public.users` (one row per Google email or
+password username, stored as a single `identifier`; Argon2id `password_hash` only
+for password accounts; `is_admin`) and `1796050963971_add-invitations.sql` creates
+`public.invitations` (hashed-free single-use token, 24 h expiry, creator and
+consumer FKs). The app never signs anyone up by itself: an administrator opens
+`/admin/invitations` and shares the generated `/register?token=…` link.
+
+Promote the first administrator after their first Google sign-in:
+
+```sql
+update public.users set is_admin = true where lower(identifier) = lower('you@gmail.com');
+```
+
+`npm run test:integration` applies every migration's Up section to a throwaway
+Postgres and exercises the registration SQL (including the concurrent
+single-consumption case). Point it at the same container with
+`DATABASE_URL_TEST=postgres://postgres:postgres@127.0.0.1:55432/postgres`; without
+that variable the suite is skipped.
+
 ## Local verification against a throwaway database
 
 No local Postgres is required — Docker is enough, and this is exactly how the

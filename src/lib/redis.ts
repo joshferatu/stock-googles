@@ -48,6 +48,11 @@ export function sharedCacheEnabled(): boolean {
   return usable() !== null;
 }
 
+/** The shared client, or null when unconfigured or cooling down. */
+export function sharedRedis(): Redis | null {
+  return usable();
+}
+
 export async function readShared(key: string): Promise<string | null> {
   const redis = usable();
   if (!redis) return null;
