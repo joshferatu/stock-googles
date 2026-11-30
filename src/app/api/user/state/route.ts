@@ -1,12 +1,13 @@
 /**
  * Per-user state (favourites, preferences, recent searches).
  *
- * The Neon row keyed by the verified Google email is the source of truth; the
- * browser keeps a local cache for offline reads. Responses are always
+ * The Neon row keyed by the signed-in identity is the source of truth: the
+ * verified Google email for SSO, the stored username for password accounts.
+ * The browser keeps a local cache for offline reads. Responses are always
  * `no-store`: this data is per-user and must never hit the CDN.
  */
 
-import { currentUserEmail } from "@/lib/current-user";
+import { currentUserKey } from "@/lib/current-user";
 import { databaseUrl } from "@/lib/db";
 import { jsonError, jsonNoStore } from "@/lib/http";
 import { parseUserState } from "@/lib/user-state";
@@ -25,12 +26,12 @@ function logFailure(action: string, error: unknown) {
 }
 
 export async function GET(request: Request) {
-  const email = await currentUserEmail(request);
-  if (!email) return jsonError("Unauthorized", 401);
+  const key = await currentUserKey(request);
+  if (!key) return jsonError("Unauthorized", 401);
   if (!databaseUrl()) return jsonError(NOT_CONFIGURED, 503);
 
   try {
-    return jsonNoStore(await readUserState(email));
+    return jsonNoStore(await readUserState(key));
   } catch (error) {
     logFailure("read", error);
     return jsonError("Could not load your saved data.", 500);
@@ -38,8 +39,8 @@ export async function GET(request: Request) {
 }
 
 export async function PUT(request: Request) {
-  const email = await currentUserEmail(request);
-  if (!email) return jsonError("Unauthorized", 401);
+  const key = await currentUserKey(request);
+  if (!key) return jsonError("Unauthorized", 401);
   if (!databaseUrl()) return jsonError(NOT_CONFIGURED, 503);
 
   const body = await request.json().catch(() => null);
@@ -51,7 +52,7 @@ export async function PUT(request: Request) {
   try {
     // Zod bounds the payload; the normalisers apply canonical defaults.
     const state = parseUserState(parsed.data);
-    const saved = await writeUserState(email, state);
+    const saved = await writeUserState(key, state);
     return jsonNoStore({ ok: true, updatedAt: saved.updatedAt, state });
   } catch (error) {
     logFailure("write", error);

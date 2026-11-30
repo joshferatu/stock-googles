@@ -142,3 +142,20 @@ export function initials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
+
+/** Absolute timestamp for admin tables; UTC keeps server and client markup identical. */
+export function formatTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return "—";
+  const formatted = new Intl.DateTimeFormat(LOCALE, {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "UTC",
+  }).format(time);
+  return `${formatted} UTC`;
+}

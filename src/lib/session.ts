@@ -2,9 +2,13 @@
  * Auth primitives: signed tokens, cookies, Google OAuth config and PKCE.
  * Uses Web Crypto only, so it runs in middleware (edge) and Node routes.
  *
- * Flow: Google identity (authorization code + PKCE) -> full session.
- * Tokens are `base64url(JSON).base64url(HMAC-SHA256)`, so old cookies
- * invalidate automatically. Google SSO is the only way in.
+ * Flow: Google identity (authorization code + PKCE) or an invited password
+ * account -> full session. Tokens are `base64url(JSON).base64url(HMAC-SHA256)`,
+ * so old cookies invalidate automatically.
+ *
+ * Both kinds of user share this session: an SSO session carries the verified
+ * email, a password session carries the internal user id and username. There is
+ * deliberately no second cookie, signing scheme or TTL.
  */
 
 export const SESSION_COOKIE = "sg_session";
@@ -25,10 +29,34 @@ const encoder = new TextEncoder();
 export type AuthMode = "open" | "google" | "mock";
 
 export interface SessionData {
-  /** Google-verified email. Every session carries one. */
-  email: string;
+  /** Internal `users.id`, when the identity has a persisted row. */
+  sub?: string;
+  /** Google-verified email (SSO sessions). Password sessions have none. */
+  email?: string | null;
+  /** Username (password sessions). SSO sessions have none. */
+  username?: string | null;
   name?: string | null;
   exp: number;
+}
+
+export interface SessionInput {
+  sub?: string;
+  email?: string | null;
+  username?: string | null;
+  name?: string | null;
+}
+
+/**
+ * The key user-owned data is stored under: the email for SSO, the username for
+ * password accounts. They share one namespace (unique index on `users`), so the
+ * two can never name different people.
+ */
+export function sessionKey(session: SessionData | null | undefined): string | null {
+  if (!session) return null;
+  const email = typeof session.email === "string" ? session.email.trim().toLowerCase() : "";
+  if (email) return email;
+  const username = typeof session.username === "string" ? session.username.trim() : "";
+  return username || null;
 }
 
 export interface OAuthStateData {
@@ -70,7 +98,17 @@ export function authConfig() {
     (google.clientSecret ? `stock-googles:${google.clientSecret}` : "") ||
     (sso ? MOCK_SECRET : "");
 
-  return { enabled: mode !== "open", secret, google, mode, sso };
+  // Password sign-in needs a signing key, not Google credentials.
+  const password = Boolean(secret);
+  return {
+    enabled: mode !== "open",
+    required: mode !== "open" || password,
+    secret,
+    google,
+    mode,
+    sso,
+    password,
+  };
 }
 
 /** Reads a cookie from a plain `Request` (route handlers and unit tests). */
@@ -161,14 +199,16 @@ async function verifyPayload<T extends { exp: number }>(
 
 export async function createSessionToken(
   secret: string,
-  data: { email: string; name?: string | null },
+  data: SessionInput,
   ttlSeconds = SESSION_MAX_AGE_SECONDS,
 ): Promise<{ token: string; expiresAt: number }> {
   const expiresAt = Date.now() + ttlSeconds * 1000;
-  const token = await signPayload(
-    { exp: expiresAt, email: data.email, name: data.name ?? null },
-    secret,
-  );
+  const payload: { exp: number } & Record<string, unknown> = { exp: expiresAt };
+  if (data.sub) payload.sub = data.sub;
+  if (data.email) payload.email = data.email;
+  if (data.username) payload.username = data.username;
+  payload.name = data.name ?? null;
+  const token = await signPayload(payload, secret);
   return { token, expiresAt };
 }
 
@@ -178,8 +218,10 @@ export async function verifySessionToken(
 ): Promise<SessionData | null> {
   const payload = await verifyPayload<SessionData>(token, secret);
   if (!payload) return null;
-  // Sessions without an email (the retired password gate) are not identities.
-  if (typeof payload.email !== "string" || !payload.email.trim()) return null;
+  // A session must name a person: the verified email (SSO) or a username
+  // (password account). OAuth state tokens are signed with the same key but
+  // carry neither, so they can never be replayed as a session.
+  if (!sessionKey(payload)) return null;
   return payload;
 }
 

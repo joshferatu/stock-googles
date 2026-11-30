@@ -48,7 +48,9 @@ describe("GET /api/auth/session", () => {
       required: false,
       authenticated: true,
       email: null,
+      username: null,
       name: null,
+      authMethod: null,
       mode: "open",
       sso: false,
     });
@@ -79,7 +81,9 @@ describe("GET /api/auth/session", () => {
       required: true,
       authenticated: true,
       email: "alpha@gmail.com",
+      username: null,
       name: "Alpha",
+      authMethod: "sso",
     });
   });
 

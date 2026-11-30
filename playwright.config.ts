@@ -25,6 +25,9 @@ export default defineConfig({
       AUTH_SECRET: "test-secret",
       GOOGLE_AUTH_MOCK: "1",
       GOOGLE_ALLOWED_DOMAIN: "gmail.com",
+      // Password auth runs against the in-process store so the suite stays DB-free.
+      AUTH_DB_MOCK: "1",
+      AUTH_MOCK_ADMIN_EMAIL: "admin@gmail.com",
       NEXT_TELEMETRY_DISABLED: "1",
     },
   },

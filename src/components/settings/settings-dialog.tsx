@@ -196,18 +196,20 @@ export function SettingsDialog({
             <SettingRow
               label="Session"
               description={
-                session.email
-                  ? `Signed in with Google${session.mode === "mock" ? " (local mock)" : ""}`
-                  : "Signed in"
+                session.authMethod === "password"
+                  ? "Signed in with a password"
+                  : session.email
+                    ? `Signed in with Google${session.mode === "mock" ? " (local mock)" : ""}`
+                    : "Signed in"
               }
             >
               <div className="flex flex-wrap items-center justify-end gap-2">
-                {session.email ? (
+                {session.email || session.username ? (
                   <span
                     className="max-w-[200px] truncate rounded-md bg-surface-2 px-2 py-1 font-mono text-[10px] text-fg"
-                    title={session.email}
+                    title={session.email ?? session.username ?? undefined}
                   >
-                    {session.email}
+                    {session.email ?? session.username}
                   </span>
                 ) : null}
                 <Button size="sm" variant="outline" loading={signingOut} onClick={() => void signOut()}>

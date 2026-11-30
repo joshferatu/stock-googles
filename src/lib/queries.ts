@@ -56,7 +56,9 @@ interface SessionResponse {
   required: boolean;
   authenticated: boolean;
   email: string | null;
+  username: string | null;
   name: string | null;
+  authMethod: "sso" | "password" | null;
   mode: "open" | "google" | "mock";
   sso: boolean;
 }

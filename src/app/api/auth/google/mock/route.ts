@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { ensureSsoUserRow } from "@/lib/auth/sso";
 import {
   authConfig,
   createSessionToken,
@@ -38,7 +39,9 @@ export async function POST(request: NextRequest) {
   }
 
   const next = safeNextPath(body?.next);
+  const ssoUser = await ensureSsoUserRow(email);
   const { token } = await createSessionToken(config.secret, {
+    sub: ssoUser?.id,
     email,
     name: "Private Alpha tester",
   });
